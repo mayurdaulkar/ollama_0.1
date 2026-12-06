@@ -14,6 +14,11 @@ new2_venv/
 # Locally generated ChromaDB vector database
 chroma_data/
 
+# Locally generated BM25 keyword database
+bm25_index.db
+bm25_index.db-shm
+bm25_index.db-wal
+
 # Markdown files uploaded through the local web app
 uploads/
 
