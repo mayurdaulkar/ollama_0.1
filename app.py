@@ -19,6 +19,7 @@ from flask import (
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
+from bm25_index import delete_source_chunks
 from config import (
     CHROMA_PATH,
     COLLECTION_NAME,
@@ -244,6 +245,39 @@ def upload_status(job_id):
         flash(f"Embedding failed: {result['message']}", "error")
 
     return jsonify(result)
+
+
+@app.post("/sources/delete")
+def delete_source():
+    """Remove one uploaded source from both indexes and local storage."""
+    source_file = request.form.get("source_file", "").strip()
+    if not source_file or secure_filename(source_file) != source_file:
+        flash("Invalid knowledge source.", "error")
+        return redirect(url_for("index"))
+    if source_file not in knowledge_base_status():
+        flash(f"Knowledge source not found: {source_file}", "error")
+        return redirect(url_for("index"))
+
+    try:
+        collection = chromadb.PersistentClient(path=CHROMA_PATH).get_collection(
+            name=COLLECTION_NAME
+        )
+        records = collection.get(where={"source_file": source_file}, include=[])
+        if records["ids"]:
+            collection.delete(ids=records["ids"])
+        delete_source_chunks(source_file)
+        (Path(UPLOAD_FOLDER) / source_file).unlink(missing_ok=True)
+    except Exception as error:
+        flash(f"Could not delete {source_file}: {error}", "error")
+        return redirect(url_for("index"))
+
+    selected_sources = session.get("selected_sources")
+    if selected_sources is not None:
+        session["selected_sources"] = [
+            selected for selected in selected_sources if selected != source_file
+        ]
+    flash(f"{source_file} was deleted from the knowledge base.", "success")
+    return redirect(url_for("index"))
 
 
 @app.post("/ask")

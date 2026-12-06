@@ -74,18 +74,34 @@
                         <ul class="source-list">
                             {% for source_file in source_files %}
                                 <li>
-                                    <label class="source-option">
-                                        <input
-                                            type="checkbox"
-                                            name="selected_sources"
-                                            value="{{ source_file }}"
-                                            form="chat-form"
-                                            {% if source_file in selected_sources %}checked{% endif %}
+                                    <div class="source-row">
+                                        <label class="source-option">
+                                            <input
+                                                type="checkbox"
+                                                name="selected_sources"
+                                                value="{{ source_file }}"
+                                                form="chat-form"
+                                                {% if source_file in selected_sources %}checked{% endif %}
+                                            >
+                                            <span class="checkmark" aria-hidden="true">✓</span>
+                                            <span class="source-icon">⌁</span>
+                                            <span class="source-name">{{ source_file }}</span>
+                                        </label>
+                                        <form
+                                            class="delete-source-form"
+                                            action="{{ url_for('delete_source') }}"
+                                            method="post"
+                                            data-source-file="{{ source_file }}"
                                         >
-                                        <span class="checkmark" aria-hidden="true">✓</span>
-                                        <span class="source-icon">⌁</span>
-                                        <span>{{ source_file }}</span>
-                                    </label>
+                                            <input type="hidden" name="source_file" value="{{ source_file }}">
+                                            <button
+                                                class="delete-source-button"
+                                                type="submit"
+                                                aria-label="Delete {{ source_file }}"
+                                                title="Delete source"
+                                            >×</button>
+                                        </form>
+                                    </div>
                                 </li>
                             {% endfor %}
                         </ul>
@@ -161,6 +177,15 @@
         const chatForm = document.getElementById("chat-form");
         const questionInput = document.getElementById("question");
         const chatMessages = document.getElementById("chat-messages");
+
+        document.querySelectorAll(".delete-source-form").forEach((form) => {
+            form.addEventListener("submit", (event) => {
+                const sourceFile = form.dataset.sourceFile;
+                if (!window.confirm(`Delete "${sourceFile}" from the knowledge base?`)) {
+                    event.preventDefault();
+                }
+            });
+        });
 
         fileInput.addEventListener("change", () => {
             fileName.textContent = fileInput.files.length ? fileInput.files[0].name : ".md or text-based .pdf, up to 5 MB";

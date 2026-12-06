@@ -3,12 +3,14 @@
 import hashlib
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import chromadb
 import pymupdf
 import pymupdf4llm
 
+from bm25_index import replace_source_chunks
 from config import (
     CHROMA_PATH,
     CHUNK_OVERLAP,
@@ -184,14 +186,8 @@ def _store_chunks(
             40 + round(50 * completed / len(chunks)),
         )
 
-    client = chromadb.PersistentClient(path=CHROMA_PATH)
-    collection = client.get_or_create_collection(name=COLLECTION_NAME)
-
-    # Keep the old source searchable until every replacement chunk is stored.
-    existing = collection.get(where={"source_file": logical_name}, include=[])
     version = content_hash or "legacy"
     ids = [f"{logical_name}-{version}-{number}" for number in range(len(chunks))]
-    stale_ids = [record_id for record_id in existing["ids"] if record_id not in ids]
     metadata = []
     for number in range(len(chunks)):
         chunk_metadata = {
@@ -205,20 +201,40 @@ def _store_chunks(
             chunk_metadata["page_number"] = page_numbers[number]
         metadata.append(chunk_metadata)
 
+    def store_in_chroma():
+        client = chromadb.PersistentClient(path=CHROMA_PATH)
+        collection = client.get_or_create_collection(name=COLLECTION_NAME)
+        existing = collection.get(where={"source_file": logical_name}, include=[])
+        stale_ids = [
+            record_id for record_id in existing["ids"] if record_id not in ids
+        ]
+        collection.upsert(
+            ids=ids,
+            documents=chunks,
+            embeddings=embeddings,
+            metadatas=metadata,
+        )
+        if stale_ids:
+            collection.delete(ids=stale_ids)
+        return collection.count()
+
     _report_progress(progress_callback, 95)
-    collection.upsert(
-        ids=ids,
-        documents=chunks,
-        embeddings=embeddings,
-        metadatas=metadata,
-    )
-    if stale_ids:
-        collection.delete(ids=stale_ids)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        chroma_write = executor.submit(store_in_chroma)
+        bm25_write = executor.submit(
+            replace_source_chunks,
+            logical_name,
+            ids,
+            chunks,
+            metadata,
+        )
+        total_chunks = chroma_write.result()
+        bm25_write.result()
 
     return {
         "source_file": logical_name,
         "stored_chunks": len(chunks),
-        "total_chunks": collection.count(),
+        "total_chunks": total_chunks,
     }
 
 

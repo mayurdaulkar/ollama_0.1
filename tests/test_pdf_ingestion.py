@@ -2,6 +2,7 @@
 
 import io
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -308,6 +309,60 @@ class PdfIngestionTests(unittest.TestCase):
             self.assertEqual(status_response.get_json()["status"], "error")
             self.assertEqual(final_path.read_bytes(), b"old content")
 
+    def test_delete_source_removes_both_indexes_file_and_selection(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_file = "handbook.pdf"
+            uploaded_path = Path(temp_dir) / source_file
+            uploaded_path.write_bytes(b"stored document")
+            collection = MagicMock()
+            collection.get.return_value = {"ids": ["handbook-0", "handbook-1"]}
+            client = MagicMock()
+            client.get_collection.return_value = collection
+
+            with (
+                patch.object(web_app, "UPLOAD_FOLDER", temp_dir),
+                patch.object(
+                    web_app,
+                    "knowledge_base_status",
+                    return_value=[source_file, "other.pdf"],
+                ),
+                patch.object(
+                    web_app.chromadb,
+                    "PersistentClient",
+                    return_value=client,
+                ),
+                patch.object(web_app, "delete_source_chunks") as bm25_delete,
+            ):
+                browser = web_app.app.test_client()
+                with browser.session_transaction() as browser_session:
+                    browser_session["selected_sources"] = [source_file, "other.pdf"]
+                response = browser.post(
+                    "/sources/delete",
+                    data={"source_file": source_file},
+                )
+                with browser.session_transaction() as browser_session:
+                    selected_sources = browser_session["selected_sources"]
+
+            self.assertEqual(response.status_code, 302)
+            collection.delete.assert_called_once_with(
+                ids=["handbook-0", "handbook-1"]
+            )
+            bm25_delete.assert_called_once_with(source_file)
+            self.assertFalse(uploaded_path.exists())
+            self.assertEqual(selected_sources, ["other.pdf"])
+
+    def test_source_list_displays_delete_control(self):
+        with patch.object(
+            web_app,
+            "knowledge_base_status",
+            return_value=["handbook.pdf"],
+        ):
+            response = web_app.app.test_client().get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'action="/sources/delete"', response.data)
+        self.assertIn(b'aria-label="Delete handbook.pdf"', response.data)
+
     def test_embedding_progress_uses_real_batches(self):
         collection = MagicMock()
         collection.count.return_value = 17
@@ -320,6 +375,7 @@ class PdfIngestionTests(unittest.TestCase):
         with (
             patch("generate_embedding.create_embeddings") as create_mock,
             patch("generate_embedding.chromadb.PersistentClient", return_value=client),
+            patch("generate_embedding.replace_source_chunks") as bm25_mock,
         ):
             create_mock.side_effect = lambda batch: [[0.0]] * len(batch)
             result = _store_chunks(
@@ -334,6 +390,33 @@ class PdfIngestionTests(unittest.TestCase):
         self.assertEqual(result["stored_chunks"], 17)
         stored_metadata = collection.upsert.call_args.kwargs["metadatas"]
         self.assertTrue(all(item["content_hash"] == "abc123" for item in stored_metadata))
+        bm25_mock.assert_called_once()
+
+    def test_chroma_and_bm25_writes_run_in_parallel(self):
+        write_barrier = threading.Barrier(2, timeout=2)
+        collection = MagicMock()
+        collection.get.return_value = {"ids": []}
+        collection.count.return_value = 1
+        collection.upsert.side_effect = lambda **_options: write_barrier.wait()
+        client = MagicMock()
+        client.get_or_create_collection.return_value = collection
+
+        with (
+            patch("generate_embedding.create_embeddings", return_value=[[0.0]]),
+            patch("generate_embedding.chromadb.PersistentClient", return_value=client),
+            patch(
+                "generate_embedding.replace_source_chunks",
+                side_effect=lambda *_arguments: write_barrier.wait(),
+            ) as bm25_mock,
+        ):
+            _store_chunks(
+                Path("parallel.pdf"),
+                ["one chunk"],
+                content_hash="parallel-hash",
+            )
+
+        collection.upsert.assert_called_once()
+        bm25_mock.assert_called_once()
 
     def test_failed_chroma_upsert_does_not_delete_existing_chunks(self):
         collection = MagicMock()
@@ -345,6 +428,7 @@ class PdfIngestionTests(unittest.TestCase):
         with (
             patch("generate_embedding.create_embeddings", return_value=[[0.0]]),
             patch("generate_embedding.chromadb.PersistentClient", return_value=client),
+            patch("generate_embedding.replace_source_chunks"),
             self.assertRaisesRegex(RuntimeError, "write failed"),
         ):
             _store_chunks(

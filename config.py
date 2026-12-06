@@ -9,6 +9,7 @@ EMBEDDING_BATCH_SIZE = 8
 
 CHROMA_PATH = "chroma_data"
 COLLECTION_NAME = "knowledge_base"
+BM25_PATH = "bm25_index.db"
 
 CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150
