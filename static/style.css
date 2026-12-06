@@ -44,6 +44,11 @@ h2 { font-size: 1.05rem; letter-spacing: -.015em; margin-bottom: 0; }
 .primary-button:disabled { cursor: not-allowed; opacity: .75; transform: none; }
 .button-spinner { animation: spin .8s linear infinite; border: 2px solid rgba(255, 255, 255, .35); border-right-color: white; border-radius: 50%; display: none; height: 17px; width: 17px; }
 #upload-form[data-processing="true"] .button-spinner { display: inline-block; }
+.upload-progress { align-items: center; display: flex; gap: 10px; margin-top: 11px; }
+.upload-progress[hidden] { display: none; }
+.progress-track { background: #202a46; border-radius: 999px; flex: 1; height: 7px; overflow: hidden; }
+.progress-bar { background: linear-gradient(90deg, #776eff, #45d8c6); border-radius: inherit; height: 100%; transition: width .25s ease; width: 0; }
+.upload-progress > span { color: #cbd4ef; font-size: .76rem; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
 
 .section-heading { align-items: flex-start; display: flex; justify-content: space-between; }
 .source-count { align-items: center; background: #27304e; border-radius: 999px; color: #bfc9e7; display: inline-flex; font-size: .74rem; height: 25px; justify-content: center; width: 25px; }

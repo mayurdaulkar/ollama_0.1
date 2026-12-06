@@ -22,6 +22,7 @@ Ollama and ChromaDB run locally, so the chat data stays on this computer.
 import argparse
 import json
 import sys
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -33,6 +34,7 @@ from config import (
     COLLECTION_NAME,
     EXIT_COMMANDS,
     OLLAMA_CHAT_URL,
+    PDF_RETRIEVAL_RESULTS,
 )
 from embeddings import create_embeddings
 
@@ -87,6 +89,15 @@ def ask_ollama(model, messages):
         raise RuntimeError("Ollama returned an unexpected response.") from None
 
 
+def retrieval_result_count(selected_sources):
+    """Use more context only when every selected source is a PDF."""
+    if selected_sources and all(
+        Path(source).suffix.lower() == ".pdf" for source in selected_sources
+    ):
+        return PDF_RETRIEVAL_RESULTS
+    return 3
+
+
 def answer_question(question, model=CHAT_MODEL, messages=None, selected_sources=None):
     """Answer one question using the most relevant stored external-data chunks."""
     if not question.strip():
@@ -113,7 +124,7 @@ def answer_question(question, model=CHAT_MODEL, messages=None, selected_sources=
 
     results = collection.query(
         query_embeddings=create_embeddings([question]),
-        n_results=min(3, matching_count),
+        n_results=min(retrieval_result_count(selected_sources), matching_count),
         where=where,
     )
     context = "\n\n".join(results["documents"][0])

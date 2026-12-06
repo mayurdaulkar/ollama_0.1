@@ -40,9 +40,15 @@ Open <http://127.0.0.1:5000> in a browser.
 
 ## Usage
 
-1. Upload one or more Markdown (`.md`) files.
+1. Upload one or more Markdown (`.md`) files or text-based PDF (`.pdf`) files.
 2. Check the external sources you want the chatbot to search.
 3. Enter a question in the chat box.
+
+PDF files are converted to page-aware Markdown before chunking. Scanned or
+image-only PDFs are not supported yet because this version does not perform OCR.
+Each normal PDF page is stored as one chunk. A PDF page longer than 3,000
+characters is split with a 300-character overlap. PDF-only searches retrieve up
+to 10 page chunks; Markdown and mixed-source searches continue to retrieve 3.
 
 Uploaded files are stored in `uploads/`, while embeddings and document chunks
 are stored in `chroma_data/`. Both folders are local and excluded from Git.

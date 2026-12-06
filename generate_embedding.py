@@ -1,17 +1,38 @@
 """Markdown ingestion utilities and optional terminal workflow."""
 
+import hashlib
+import math
 import re
 from pathlib import Path
 
 import chromadb
+import pymupdf
+import pymupdf4llm
 
 from config import (
     CHROMA_PATH,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     COLLECTION_NAME,
+    EMBEDDING_BATCH_SIZE,
+    PDF_CHUNK_OVERLAP,
+    PDF_CHUNK_SIZE,
 )
 from embeddings import create_embeddings
+
+
+def calculate_file_hash(file_name):
+    """Return a stable SHA-256 hash for duplicate-file detection."""
+    digest = hashlib.sha256()
+    with Path(file_name).open("rb") as file_handle:
+        for block in iter(lambda: file_handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _report_progress(progress_callback, percentage):
+    if progress_callback is not None:
+        progress_callback(percentage)
 
 
 def split_markdown(text):
@@ -54,6 +75,30 @@ def split_markdown(text):
     return chunks
 
 
+def split_pdf_page(text):
+    """Keep a PDF page together, splitting only unusually long pages."""
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= PDF_CHUNK_SIZE:
+        return [text]
+
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + PDF_CHUNK_SIZE, len(text))
+        break_point = text.rfind("\n\n", start, end)
+        if break_point > start + PDF_CHUNK_SIZE // 2:
+            end = break_point
+
+        chunks.append(text[start:end].strip())
+        if end == len(text):
+            break
+        start = end - PDF_CHUNK_OVERLAP
+
+    return chunks
+
+
 def _read_markdown_chunks(file_name):
     """Validate a Markdown file and return its retrieval-sized text chunks."""
     source_path = Path(file_name)
@@ -68,38 +113,161 @@ def _read_markdown_chunks(file_name):
     return source_path, chunks
 
 
-def store_markdown_file(file_name, chunks=None):
-    """Embed a Markdown file and store its chunks in the ChromaDB knowledge base."""
-    if chunks is None:
-        source_path, chunks = _read_markdown_chunks(file_name)
-    else:
-        source_path = Path(file_name)
+def _read_pdf_chunks(file_name):
+    """Convert a text-based PDF to page-aware Markdown chunks without OCR."""
+    source_path = Path(file_name)
+    if source_path.suffix.lower() != ".pdf" or not source_path.is_file():
+        raise ValueError("Enter the path to an existing PDF (.pdf) file.")
 
-    embeddings = create_embeddings(chunks)
+    with pymupdf.open(source_path) as document:
+        page_count = document.page_count
+        text_pages = [
+            page.number for page in document if page.get_text("text").strip()
+        ]
+        if not text_pages:
+            raise ValueError(
+                "This PDF has no extractable text. Scanned PDFs are not supported yet."
+            )
+
+        pages = pymupdf4llm.to_markdown(
+            document,
+            pages=text_pages,
+            page_chunks=True,
+            ignore_images=True,
+            show_progress=False,
+        )
+
+    chunks = []
+    page_numbers = []
+    for page_index, page in zip(text_pages, pages):
+        page_number = page_index + 1
+        page_text = page.get("text", "").strip()
+        if not page_text:
+            continue
+
+        page_chunks = split_pdf_page(page_text)
+        chunks.extend(page_chunks)
+        page_numbers.extend([page_number] * len(page_chunks))
+
+    if not chunks:
+        raise ValueError("The PDF text did not produce any chunks.")
+
+    minimum_chunks = math.ceil(page_count * 0.8)
+    if len(chunks) < minimum_chunks:
+        raise ValueError(
+            "This PDF contains scanned pages. "
+            "Scanned PDFs are not supported by this feature."
+        )
+
+    return source_path, chunks, page_numbers
+
+
+def _store_chunks(
+    source_path,
+    chunks,
+    page_numbers=None,
+    content_hash=None,
+    source_name=None,
+    progress_callback=None,
+):
+    """Embed prepared chunks and store them in the ChromaDB knowledge base."""
+    logical_name = source_name or source_path.name
+    source_type = Path(logical_name).suffix.lower().lstrip(".")
+
+    embeddings = []
+    for start in range(0, len(chunks), EMBEDDING_BATCH_SIZE):
+        batch = chunks[start : start + EMBEDDING_BATCH_SIZE]
+        embeddings.extend(create_embeddings(batch))
+        completed = min(start + len(batch), len(chunks))
+        _report_progress(
+            progress_callback,
+            40 + round(50 * completed / len(chunks)),
+        )
+
     client = chromadb.PersistentClient(path=CHROMA_PATH)
     collection = client.get_or_create_collection(name=COLLECTION_NAME)
 
-    # Replace an earlier upload with the same file name before storing new chunks.
-    collection.delete(where={"source_file": source_path.name})
+    # Keep the old source searchable until every replacement chunk is stored.
+    existing = collection.get(where={"source_file": logical_name}, include=[])
+    version = content_hash or "legacy"
+    ids = [f"{logical_name}-{version}-{number}" for number in range(len(chunks))]
+    stale_ids = [record_id for record_id in existing["ids"] if record_id not in ids]
+    metadata = []
+    for number in range(len(chunks)):
+        chunk_metadata = {
+            "source_file": logical_name,
+            "source_type": source_type,
+            "chunk_number": number,
+        }
+        if content_hash is not None:
+            chunk_metadata["content_hash"] = content_hash
+        if page_numbers is not None:
+            chunk_metadata["page_number"] = page_numbers[number]
+        metadata.append(chunk_metadata)
 
-    ids = [f"{source_path.stem}-{number}" for number in range(len(chunks))]
-    metadata = [
-        {"source_file": source_path.name, "chunk_number": number}
-        for number in range(len(chunks))
-    ]
-
+    _report_progress(progress_callback, 95)
     collection.upsert(
         ids=ids,
         documents=chunks,
         embeddings=embeddings,
         metadatas=metadata,
     )
+    if stale_ids:
+        collection.delete(ids=stale_ids)
 
     return {
-        "source_file": source_path.name,
+        "source_file": logical_name,
         "stored_chunks": len(chunks),
         "total_chunks": collection.count(),
     }
+
+
+def store_document_file(
+    file_name,
+    *,
+    content_hash=None,
+    source_name=None,
+    progress_callback=None,
+):
+    """Store a Markdown file or a text-based PDF in the knowledge base."""
+    source_path = Path(file_name)
+    logical_name = source_name or source_path.name
+    suffix = Path(logical_name).suffix.lower()
+    if content_hash is None:
+        content_hash = calculate_file_hash(source_path)
+
+    _report_progress(progress_callback, 25)
+
+    if suffix == ".md":
+        source_path, chunks = _read_markdown_chunks(source_path)
+        _report_progress(progress_callback, 40)
+        return _store_chunks(
+            source_path,
+            chunks,
+            content_hash=content_hash,
+            source_name=logical_name,
+            progress_callback=progress_callback,
+        )
+    if suffix == ".pdf":
+        source_path, chunks, page_numbers = _read_pdf_chunks(source_path)
+        _report_progress(progress_callback, 40)
+        return _store_chunks(
+            source_path,
+            chunks,
+            page_numbers,
+            content_hash=content_hash,
+            source_name=logical_name,
+            progress_callback=progress_callback,
+        )
+
+    raise ValueError("Only Markdown (.md) and PDF (.pdf) files are supported.")
+
+
+def store_markdown_file(file_name, chunks=None):
+    """Store Markdown while preserving the original terminal helper API."""
+    if chunks is None:
+        return store_document_file(file_name)
+    return _store_chunks(Path(file_name), chunks)
 
 
 def main():

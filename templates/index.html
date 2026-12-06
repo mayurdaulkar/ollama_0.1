@@ -30,27 +30,34 @@
                 <p class="toast {{ category }}" role="alert">{{ message }}</p>
             {% endfor %}
         {% endwith %}
+        <p id="upload-notice" class="toast success" role="status" hidden></p>
 
         <div class="workspace">
             <aside class="sidebar">
                 <section class="panel upload-panel">
                     <p class="panel-kicker">KNOWLEDGE BASE</p>
                     <h2>Add an external source</h2>
-                    <p class="panel-copy">Upload Markdown and make it searchable by your local Ollama model.</p>
+                    <p class="panel-copy">Upload Markdown or a text-based PDF and make it searchable by your local Ollama model.</p>
 
-                    <form id="upload-form" action="{{ url_for('upload_markdown') }}" method="post" enctype="multipart/form-data">
-                        <input class="file-input" id="markdown_file" name="markdown_file" type="file" accept=".md,text/markdown" required data-lock-answer>
-                        <label id="file-picker" class="file-picker" for="markdown_file">
+                    <form id="upload-form" action="{{ url_for('upload_document') }}" method="post" enctype="multipart/form-data">
+                        <input class="file-input" id="knowledge_file" name="knowledge_file" type="file" accept=".md,.pdf,text/markdown,application/pdf" required data-lock-answer>
+                        <label id="file-picker" class="file-picker" for="knowledge_file">
                             <span class="file-icon">↑</span>
                             <span>
-                                <strong>Choose Markdown file</strong>
-                                <small id="file-name">.md files, up to 5 MB</small>
+                                <strong>Choose Markdown or PDF</strong>
+                                <small id="file-name">.md or text-based .pdf, up to 5 MB</small>
                             </span>
                         </label>
                         <button id="upload-button" class="primary-button" type="submit" data-lock-answer>
                             <span id="upload-button-text">Upload file</span>
                             <span class="button-spinner" aria-hidden="true"></span>
                         </button>
+                        <div id="upload-progress" class="upload-progress" hidden>
+                            <div class="progress-track" aria-hidden="true">
+                                <div id="progress-bar" class="progress-bar"></div>
+                            </div>
+                            <span id="progress-text">0%</span>
+                        </div>
                     </form>
                 </section>
 
@@ -83,7 +90,7 @@
                             {% endfor %}
                         </ul>
                     {% else %}
-                        <p class="empty-sources">No sources yet. Upload a Markdown file to begin.</p>
+                        <p class="empty-sources">No sources yet. Upload a Markdown or PDF file to begin.</p>
                     {% endif %}
                 </section>
             </aside>
@@ -120,7 +127,7 @@
                                 <p>Ask a question using the external sources you selected.</p>
                             {% else %}
                                 <h3>Add your first external source</h3>
-                                <p>Upload a Markdown file to start a grounded conversation.</p>
+                                <p>Upload a Markdown or text-based PDF to start a grounded conversation.</p>
                             {% endif %}
                         </div>
                     {% endif %}
@@ -132,7 +139,7 @@
                     <button id="send-button" class="send-button" type="submit" {% if not ready %}disabled{% endif %} data-lock-answer aria-label="Send message">↑</button>
                 </form>
                 {% if not ready %}
-                    <p class="composer-hint">Add an external Markdown source to begin chatting.</p>
+                    <p class="composer-hint">Add an external Markdown or PDF source to begin chatting.</p>
                 {% else %}
                     <p class="composer-hint">Your data stays local. The assistant searches your selected sources before answering.</p>
                 {% endif %}
@@ -141,30 +148,146 @@
     </main>
 
     <script>
-        const fileInput = document.getElementById("markdown_file");
+        const fileInput = document.getElementById("knowledge_file");
         const fileName = document.getElementById("file-name");
         const filePicker = document.getElementById("file-picker");
         const uploadForm = document.getElementById("upload-form");
         const uploadButton = document.getElementById("upload-button");
         const uploadButtonText = document.getElementById("upload-button-text");
+        const uploadProgress = document.getElementById("upload-progress");
+        const progressBar = document.getElementById("progress-bar");
+        const progressText = document.getElementById("progress-text");
+        const uploadNotice = document.getElementById("upload-notice");
         const chatForm = document.getElementById("chat-form");
         const questionInput = document.getElementById("question");
         const chatMessages = document.getElementById("chat-messages");
 
         fileInput.addEventListener("change", () => {
-            fileName.textContent = fileInput.files.length ? fileInput.files[0].name : ".md files, up to 5 MB";
+            fileName.textContent = fileInput.files.length ? fileInput.files[0].name : ".md or text-based .pdf, up to 5 MB";
         });
 
-        uploadForm.addEventListener("submit", (event) => {
-            if (uploadForm.dataset.processing === "true") {
-                event.preventDefault();
-                return;
+        function setUploadProgress(value) {
+            const percentage = Math.max(0, Math.min(100, Math.round(value)));
+            uploadProgress.hidden = false;
+            progressBar.style.width = `${percentage}%`;
+            progressText.textContent = `${percentage}%`;
+        }
+
+        function setUploadLocked(locked) {
+            uploadForm.dataset.processing = locked ? "true" : "false";
+            uploadButton.disabled = locked;
+            uploadButtonText.textContent = locked ? "Please wait" : "Upload file";
+            filePicker.classList.toggle("disabled", locked);
+            filePicker.setAttribute("aria-disabled", String(locked));
+            if (!locked) uploadProgress.hidden = true;
+        }
+
+        function showUploadNotice(message, category = "success") {
+            uploadNotice.textContent = message;
+            uploadNotice.classList.toggle("success", category === "success");
+            uploadNotice.classList.toggle("error", category === "error");
+            uploadNotice.hidden = false;
+        }
+
+        function showUploadError(message) {
+            showUploadNotice(message, "error");
+            setUploadLocked(false);
+        }
+
+        async function pollUpload(jobId) {
+            try {
+                const response = await fetch(`/upload/status/${jobId}`);
+                const result = await response.json();
+                if (!response.ok) {
+                    showUploadError(result.message || "Upload failed.");
+                    return;
+                }
+
+                setUploadProgress(result.progress || 0);
+                if (result.status === "processing") {
+                    window.setTimeout(() => pollUpload(jobId), 400);
+                    return;
+                }
+
+                if (result.status === "completed") {
+                    setUploadProgress(100);
+                    window.setTimeout(() => window.location.reload(), 350);
+                    return;
+                }
+
+                if (result.status === "error") {
+                    showUploadError(result.message || result.error || "Upload failed.");
+                    return;
+                }
+
+                showUploadError("Upload failed.");
+            } catch (_error) {
+                showUploadError("Could not check the upload status.");
             }
-            uploadForm.dataset.processing = "true";
-            uploadButton.disabled = true;
-            uploadButtonText.textContent = "Uploading…";
-            filePicker.classList.add("disabled");
-            filePicker.setAttribute("aria-disabled", "true");
+        }
+
+        function startUpload(replaceExisting = false) {
+            uploadNotice.hidden = true;
+            setUploadLocked(true);
+            setUploadProgress(0);
+
+            const formData = new FormData(uploadForm);
+            formData.set("replace", String(replaceExisting));
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", uploadForm.action);
+
+            xhr.upload.addEventListener("progress", (event) => {
+                if (event.lengthComputable) {
+                    setUploadProgress((event.loaded / event.total) * 20);
+                }
+            });
+
+            xhr.addEventListener("load", () => {
+                let result;
+                try {
+                    result = JSON.parse(xhr.responseText);
+                } catch (_error) {
+                    showUploadError("Upload failed.");
+                    return;
+                }
+
+                if (xhr.status === 409 && result.status === "conflict") {
+                    showUploadNotice(result.message, "error");
+                    const shouldReplace = window.confirm(result.message);
+                    if (shouldReplace) {
+                        startUpload(true);
+                    } else {
+                        setUploadLocked(false);
+                    }
+                    return;
+                }
+
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    showUploadError(result.message || "Upload failed.");
+                    return;
+                }
+
+                if (result.status === "duplicate") {
+                    setUploadProgress(100);
+                    showUploadNotice(result.message || "File already exists.");
+                    window.setTimeout(() => window.location.reload(), 1500);
+                    return;
+                }
+
+                setUploadProgress(result.progress || 20);
+                pollUpload(result.job_id);
+            });
+
+            xhr.addEventListener("error", () => {
+                showUploadError("Upload failed.");
+            });
+            xhr.send(formData);
+        }
+
+        uploadForm.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (uploadForm.dataset.processing === "true") return;
+            startUpload(false);
         });
 
         chatForm.addEventListener("submit", (event) => {

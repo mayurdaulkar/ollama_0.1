@@ -5,12 +5,18 @@ EMBED_URL = "http://localhost:11434/api/embed"
 
 CHAT_MODEL = "llama3.2:3b"
 EMBEDDING_MODEL = "embeddinggemma"
+EMBEDDING_BATCH_SIZE = 8
 
 CHROMA_PATH = "chroma_data"
 COLLECTION_NAME = "knowledge_base"
 
 CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150
+
+# PDF pages stay together unless one page is unusually long.
+PDF_CHUNK_SIZE = 3000
+PDF_CHUNK_OVERLAP = 300
+PDF_RETRIEVAL_RESULTS = 6
 
 EXIT_COMMANDS = {"exit", "quit"}
 
