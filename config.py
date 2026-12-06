@@ -19,6 +19,12 @@ PDF_CHUNK_SIZE = 3000
 PDF_CHUNK_OVERLAP = 300
 PDF_RETRIEVAL_RESULTS = 6
 
+# Hybrid retrieval and local reranking defaults used by the CLI debugger.
+BM25_RETRIEVAL_RESULTS = 10
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
+RERANKED_RESULTS = 3
+RERANKER_MIN_SCORE = 0.5
+
 EXIT_COMMANDS = {"exit", "quit"}
 
 UPLOAD_FOLDER = "uploads"
